@@ -26,9 +26,9 @@ function pushConfig(overrides) {
   );
   try {
     const res = phoenix.native.call(libId, "configure", JSON.stringify(payload));
-    if (res && res !== "ok") phoenix.log(`smooth-animations-android configure: ${res}`);
+    if (res && res !== "ok") phoenix.log.warn(`smooth-animations-android configure: ${res}`);
   } catch (err) {
-    phoenix.log(`smooth-animations-android configure error: ${err}`);
+    phoenix.log.error(`smooth-animations-android configure error: ${err}`);
   }
 }
 
@@ -49,7 +49,7 @@ function loadNative(rawUrl, interactive) {
     return;
   }
   if (!/^[0-9a-f]{64}$/.test(SO_SHA256)) {
-    phoenix.log("smooth-animations-android: SHA-256 placeholder not filled; run install-android.ps1 first");
+    phoenix.log.warn("smooth-animations-android: SHA-256 placeholder not filled; run install-android.ps1 first");
     return;
   }
   const url = String(rawUrl || "").trim();
@@ -67,14 +67,14 @@ function loadNative(rawUrl, interactive) {
       libId = id;
       pushConfig();
       const info = phoenix.native.call(id, "status");
-      if (info) phoenix.log(`smooth-animations-android: ${info}`);
+      if (info) phoenix.log.info(`smooth-animations-android: ${info}`);
       if (interactive) phoenix.ui.toast("Smooth Animations loaded");
     })
     .catch((err) => {
       loading = false;
       if (unloaded) return;
       const msg = String(err);
-      phoenix.log(`smooth-animations-android failed to load native library: ${msg}`);
+      phoenix.log.error(`smooth-animations-android failed to load native library: ${msg}`);
       if (!msg.includes("hasn't allowed")) {
         phoenix.ui.toast("Smooth Animations couldn't load on this Discord build");
       }
@@ -152,12 +152,12 @@ phoenix.onUnload(() => {
 });
 
 if (!phoenix.native) {
-  phoenix.log("smooth-animations-android: waiting for native code permission in Sunbird");
+  phoenix.log.info("smooth-animations-android: waiting for native code permission in Sunbird");
 } else {
   const initialUrl = resolveUrl();
   if (initialUrl) {
     loadNative(initialUrl, false);
   } else {
-    phoenix.log("smooth-animations-android: set Native library HTTPS URL in plugin settings to load");
+    phoenix.log.info("smooth-animations-android: set Native library HTTPS URL in plugin settings to load");
   }
 }
