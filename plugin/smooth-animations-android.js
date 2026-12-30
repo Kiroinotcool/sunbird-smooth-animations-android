@@ -1,8 +1,8 @@
 // @description Reimagines Android Discord Phoenix animations with Smooth v0.5.0 spring and easing physics
-// @version 0.1.0
+// @version 0.2.0
 // @author smooth-animations
 // @platform android-arm64
-// @permissions native
+// @permissions native hooks messages
 // @min-sunbird 2026.12.06.2239
 
 const SO_SHA256 = "__SO_SHA256__";
@@ -126,6 +126,18 @@ const settings = phoenix.settings.define({
     default: true,
     onChange(v) { pushConfig({ smoothCurves: v }); },
   },
+  messageSpring: {
+    type: "switch",
+    title: "Springy sent messages",
+    description: "Springs newly sent messages up smoothly with Smooth v0.5.0 analytical spring physics",
+    default: true,
+    onChange(v) {
+      if (!v) {
+        pendingSends = 0;
+        clearPendingPatch();
+      }
+    },
+  },
   libraryUrl: {
     type: "text",
     title: "Native library HTTPS URL",
@@ -146,9 +158,158 @@ const settings = phoenix.settings.define({
   },
 });
 
+const MSG_START_Y = 26;
+const MSG_START_SCALE_DELTA = 0.055;
+const MSG_REST_POSE = { translateY: 0, opacity: 1, scaleX: 1, scaleY: 1 };
+const MSG_START_POSE = {
+  translateY: MSG_START_Y,
+  opacity: 0,
+  scaleX: 1 - MSG_START_SCALE_DELTA,
+  scaleY: 1 - MSG_START_SCALE_DELTA,
+};
+
+let pendingSends = 0;
+let armedUntil = 0;
+let patchHandle = null;
+const activeMessageNodes = new Set();
+const hookRemovers = [];
+
+function speedScale() {
+  if (settings.speed === "relaxed") return 0.72;
+  if (settings.speed === "snappy") return 1.4;
+  return 1.0;
+}
+
+// Smooth v0.5.0 closed-form analytical spring from x(0)=1, v(0)=0 -> 0.
+function evalSpring(t, omega, zeta) {
+  if (zeta < 1.0) {
+    const wd = omega * Math.sqrt(1 - zeta * zeta);
+    const decay = Math.exp(-zeta * omega * t);
+    const c = Math.cos(wd * t);
+    const s = Math.sin(wd * t);
+    const x = decay * (c + (zeta * omega / wd) * s);
+    const v = -decay * (omega * omega / wd) * s;
+    return [x, v];
+  }
+  const decay = Math.exp(-omega * t);
+  const x = decay * (1 + omega * t);
+  const v = -omega * omega * t * decay;
+  return [x, v];
+}
+
+function clearPendingPatch() {
+  if (patchHandle) {
+    try { patchHandle(); } catch (_) {}
+    patchHandle = null;
+  }
+}
+
+function armNextMessagePatch() {
+  clearPendingPatch();
+  if (unloaded || pendingSends <= 0 || !phoenix.ui || !phoenix.ui.patchProps) return;
+  patchHandle = phoenix.ui.patchProps("message-row", MSG_START_POSE, {
+    once: true,
+    timeoutMs: 2500,
+  });
+}
+
+async function animateMessageRow(nodeId) {
+  if (unloaded || activeMessageNodes.has(nodeId) || !phoenix.ui || !phoenix.ui.update) return;
+  activeMessageNodes.add(nodeId);
+  const speedK = speedScale();
+  const omega = 19.0 * speedK;
+  const zeta = settings.style === "calm" ? 1.0 : 0.6;
+  const maxSec = 0.9 / speedK;
+  const t0 = Date.now();
+
+  try {
+    if (typeof phoenix.sleep !== "function") {
+      phoenix.ui.update(nodeId, MSG_REST_POSE);
+      return;
+    }
+    while (!unloaded) {
+      await phoenix.sleep(8);
+      if (unloaded) break;
+      if (phoenix.ui.node && !phoenix.ui.node(nodeId)) return;
+
+      const t = Math.max(0, (Date.now() - t0) / 1000);
+      const [x, v] = evalSpring(t, omega, zeta);
+      if (t >= maxSec || (t > 0.08 && Math.abs(x) < 0.002 && Math.abs(v) < 0.02)) {
+        phoenix.ui.update(nodeId, MSG_REST_POSE);
+        return;
+      }
+
+      const scale = 1 - MSG_START_SCALE_DELTA * x;
+      const opacity = Math.min(1, Math.max(0, 1 - x * 1.15));
+      phoenix.ui.update(nodeId, {
+        translateY: MSG_START_Y * x,
+        opacity,
+        scaleX: scale,
+        scaleY: scale,
+      });
+    }
+  } catch (err) {
+    phoenix.log.warn(`smooth-animations-android message spring error: ${err}`);
+  } finally {
+    activeMessageNodes.delete(nodeId);
+    if (unloaded && phoenix.ui && phoenix.ui.update && (!phoenix.ui.node || phoenix.ui.node(nodeId))) {
+      try { phoenix.ui.update(nodeId, MSG_REST_POSE); } catch (_) {}
+    }
+  }
+}
+
+if (
+  phoenix.messages &&
+  phoenix.messages.onSend &&
+  phoenix.ui &&
+  phoenix.ui.patchProps &&
+  phoenix.ui.onNode &&
+  phoenix.ui.update
+) {
+  hookRemovers.push(
+    phoenix.messages.onSend(() => {
+      if (unloaded || !settings.messageSpring) return;
+      if (Date.now() > armedUntil) pendingSends = 0;
+      pendingSends = Math.min(pendingSends + 1, 4);
+      armedUntil = Date.now() + 3500;
+      armNextMessagePatch();
+    })
+  );
+
+  hookRemovers.push(
+    phoenix.ui.onNode("message-row", (node) => {
+      if (unloaded || !settings.messageSpring || !node) return;
+      if (Date.now() > armedUntil) {
+        pendingSends = 0;
+        clearPendingPatch();
+        return;
+      }
+      if (pendingSends <= 0) return;
+      pendingSends -= 1;
+      patchHandle = null;
+      if (pendingSends > 0) armNextMessagePatch();
+      animateMessageRow(node.id);
+    })
+  );
+}
+
 phoenix.onUnload(() => {
   unloaded = true;
   libId = null;
+  pendingSends = 0;
+  clearPendingPatch();
+  for (const remove of hookRemovers) {
+    try { remove(); } catch (_) {}
+  }
+  hookRemovers.length = 0;
+  if (phoenix.ui && phoenix.ui.update) {
+    for (const nodeId of activeMessageNodes) {
+      if (!phoenix.ui.node || phoenix.ui.node(nodeId)) {
+        try { phoenix.ui.update(nodeId, MSG_REST_POSE); } catch (_) {}
+      }
+    }
+  }
+  activeMessageNodes.clear();
 });
 
 if (!phoenix.native) {
